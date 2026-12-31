@@ -32,6 +32,9 @@
 /* We wait two seconds after row is collapsed to unload the subdirectory */
 #define COLLAPSE_TO_UNLOAD_DELAY 2
 
+/* Name, size and modification date ask for 506dp of natural width */
+#define NARROW_COLUMNS_THRESHOLD 500
+
 struct _NautilusListView
 {
     NautilusListBase parent_instance;
@@ -44,6 +47,7 @@ struct _NautilusListView
 
     gboolean directories_first;
     gboolean expand_as_a_tree;
+    gboolean narrow;
 
     GQuark path_attribute_q;
     GFile *file_path_base_location;
@@ -186,6 +190,16 @@ columns_items_changed (GListModel *self,
     nautilus_column_save_metadata (file, new_column_order, new_visible_order);
 }
 
+static gboolean
+columns_were_chosen_by_user (NautilusFile *file)
+{
+    g_autoptr (GVariant) user_value =
+        g_settings_get_user_value (nautilus_list_view_preferences,
+                                   NAUTILUS_PREFERENCES_LIST_VIEW_DEFAULT_VISIBLE_COLUMNS);
+
+    return user_value != NULL || nautilus_column_has_custom_settings (file);
+}
+
 static void
 apply_columns_settings (NautilusListView  *self,
                         char             **column_order,
@@ -227,7 +241,9 @@ apply_columns_settings (NautilusListView  *self,
         g_hash_table_insert (visible_columns_hash, g_strdup ("starred"), g_strdup ("starred"));
     }
 
-    if (visible_columns != NULL)
+    /* A narrow window only has room for the name, unless columns were picked */
+    if (visible_columns != NULL &&
+        !(self->narrow && !columns_were_chosen_by_user (file)))
     {
         for (int i = 0; visible_columns[i] != NULL; ++i)
         {
@@ -1130,6 +1146,40 @@ on_model_changed (NautilusListView *self)
     gtk_column_view_set_model (self->view_ui, GTK_SELECTION_MODEL (model));
 }
 
+static gboolean
+reapply_columns_settings (gpointer user_data)
+{
+    NautilusListView *self = NAUTILUS_LIST_VIEW (user_data);
+
+    /* The first allocation lands before a directory is set */
+    if (nautilus_list_base_get_directory_as_file (NAUTILUS_LIST_BASE (self)) != NULL)
+    {
+        update_columns_settings_from_metadata_and_preferences (self);
+    }
+
+    return G_SOURCE_REMOVE;
+}
+
+static void
+on_viewport_width_changed (GtkAdjustment *adjustment,
+                           GParamSpec    *pspec,
+                           gpointer       user_data)
+{
+    NautilusListView *self = NAUTILUS_LIST_VIEW (user_data);
+    double page_size = gtk_adjustment_get_page_size (adjustment);
+    gboolean narrow = (page_size > 0 && page_size < NARROW_COLUMNS_THRESHOLD);
+
+    if (narrow == self->narrow)
+    {
+        return;
+    }
+
+    self->narrow = narrow;
+    /* Columns cannot be touched while the viewport is being allocated */
+    g_idle_add_full (G_PRIORITY_HIGH_IDLE, reapply_columns_settings,
+                     g_object_ref (self), g_object_unref);
+}
+
 static void
 nautilus_list_view_init (NautilusListView *self)
 {
@@ -1155,6 +1205,12 @@ nautilus_list_view_init (NautilusListView *self)
                              G_CALLBACK (nautilus_list_view_reload),
                              self,
                              G_CONNECT_SWAPPED);
+
+    g_signal_connect_object (gtk_scrolled_window_get_hadjustment (GTK_SCROLLED_WINDOW (scrolled_window)),
+                             "notify::page-size",
+                             G_CALLBACK (on_viewport_width_changed),
+                             self,
+                             0);
 
     self->view_ui = create_view_ui (self);
     nautilus_list_base_setup_gestures (NAUTILUS_LIST_BASE (self));
