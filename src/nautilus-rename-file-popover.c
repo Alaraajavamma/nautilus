@@ -251,9 +251,11 @@ nautilus_rename_file_popover_show_for_file (NautilusRenameFilePopover *self,
     }
 
     n_chars = g_utf8_strlen (edit_name, -1);
-    gtk_editable_set_width_chars (GTK_EDITABLE (self->name_entry),
-                                  MIN (MAX (n_chars, RENAME_ENTRY_MIN_CHARS),
-                                       RENAME_ENTRY_MAX_CHARS));
+    /* Cap the natural width, so the entry can still shrink on a narrow window */
+    gtk_editable_set_width_chars (GTK_EDITABLE (self->name_entry), -1);
+    gtk_editable_set_max_width_chars (GTK_EDITABLE (self->name_entry),
+                                      MIN (MAX (n_chars, RENAME_ENTRY_MIN_CHARS),
+                                           RENAME_ENTRY_MAX_CHARS));
 }
 
 static void
